@@ -21,7 +21,7 @@ from go2_interfaces.msg import LowState, VoxelMapCompressed, WebRtcReq
 from sensor_msgs.msg import PointCloud2, JointState, Joy, Image, CameraInfo
 from nav_msgs.msg import Odometry
 
-from ..domain.entities import RobotConfig, RobotData, CameraData
+from ..domain.entities import RobotConfig, RobotData, CameraData, OdometryData, JointData
 from ..application.services import RobotDataService, RobotControlService
 from ..infrastructure.ros2 import ROS2Publisher
 from ..infrastructure.webrtc import WebRTCAdapter
@@ -73,6 +73,7 @@ class Go2DriverNode(Node):
         
         # State
         self.joy_state = Joy()
+        self._has_low_state = False
 
     def _setup_configuration(self) -> RobotConfig:
         """Configuration setup"""
@@ -320,18 +321,68 @@ class Go2DriverNode(Node):
     # CycloneDDS callbacks
     def _on_cyclonedds_low_state(self, msg: LowState) -> None:
         """Processing LowState for CycloneDDS"""
-        # You can add processing for CycloneDDS here if needed
-        pass
+        try:
+            self._has_low_state = True
+            motor_state = [{'q': float(m.q)} for m in msg.motor_state[:12]]
+            if len(motor_state) < 12:
+                return
+            robot_data = RobotData(
+                robot_id="0",
+                timestamp=self.get_clock().now().nanoseconds * 1e-9,
+                joint_data=JointData(motor_state=motor_state),
+            )
+            self.ros2_publisher.publish_joint_state(robot_data)
+        except Exception as e:
+            self.get_logger().error(f"Error in _on_cyclonedds_low_state: {e}")
 
     def _on_cyclonedds_pose(self, msg: PoseStamped) -> None:
-        """Processing pose for CycloneDDS"""
-        # You can add processing for CycloneDDS here if needed
-        pass
+        """Processing pose for CycloneDDS -> publishes /odom + odom->base_link TF"""
+        try:
+            now_s = self.get_clock().now().nanoseconds * 1e-9
+            odom_data = OdometryData(
+                position={
+                    'x': float(msg.pose.position.x),
+                    'y': float(msg.pose.position.y),
+                    'z': float(msg.pose.position.z),
+                },
+                orientation={
+                    'x': float(msg.pose.orientation.x),
+                    'y': float(msg.pose.orientation.y),
+                    'z': float(msg.pose.orientation.z),
+                    'w': float(msg.pose.orientation.w),
+                },
+            )
+            robot_data = RobotData(
+                robot_id="0",
+                timestamp=now_s,
+                odometry_data=odom_data,
+            )
+            self.ros2_publisher.publish_odometry(robot_data)
+
+            # Fallback standing joint pose until LowState (unitree_go) arrives so URDF legs render
+            if not self._has_low_state:
+                standing = [
+                    {'q': 0.0}, {'q': 0.8}, {'q': -1.5},  # FR
+                    {'q': 0.0}, {'q': 0.8}, {'q': -1.5},  # FL
+                    {'q': 0.0}, {'q': 0.8}, {'q': -1.5},  # RR
+                    {'q': 0.0}, {'q': 0.8}, {'q': -1.5},  # RL
+                ]
+                self.ros2_publisher.publish_joint_state(
+                    RobotData(robot_id="0", timestamp=now_s, joint_data=JointData(motor_state=standing))
+                )
+        except Exception as e:
+            self.get_logger().error(f"Error in _on_cyclonedds_pose: {e}")
 
     def _on_cyclonedds_lidar(self, msg: PointCloud2) -> None:
-        """Processing lidar for CycloneDDS"""
-        # You can add processing for CycloneDDS here if needed
-        pass
+        """Processing lidar for CycloneDDS -> republishes on /point_cloud2"""
+        try:
+            if not self.publishers_dict['lidar']:
+                return
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.header.frame_id = 'radar'
+            self.publishers_dict['lidar'][0].publish(msg)
+        except Exception as e:
+            self.get_logger().error(f"Error in _on_cyclonedds_lidar: {e}")
 
     async def connect_robots(self) -> None:
         """Connect to robots"""
