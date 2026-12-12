@@ -231,7 +231,7 @@ class Go2DriverNode(Node):
                 PoseStamped, '/utlidar/robot_pose',
                 self._on_cyclonedds_pose, qos_profile)
             self.create_subscription(
-                PointCloud2, '/utlidar/cloud',
+                PointCloud2, '/utlidar/cloud_base',
                 self._on_cyclonedds_lidar, qos_profile)
 
     def _on_set_parameters(self, params) -> SetParametersResult:
@@ -379,7 +379,7 @@ class Go2DriverNode(Node):
             if not self.publishers_dict['lidar']:
                 return
             msg.header.stamp = self.get_clock().now().to_msg()
-            msg.header.frame_id = 'radar'
+            msg.header.frame_id = 'base_link'
             self.publishers_dict['lidar'][0].publish(msg)
         except Exception as e:
             self.get_logger().error(f"Error in _on_cyclonedds_lidar: {e}")
