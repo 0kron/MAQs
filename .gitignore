@@ -227,3 +227,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Gazebo simulation build artifacts
+go2_sim_ws/build/
+go2_sim_ws/install/
+go2_sim_ws/log/
