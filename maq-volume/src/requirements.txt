@@ -1,0 +1,15 @@
+aiortc==1.9.0
+aiohttp
+paho-mqtt
+python-dotenv
+wasmtime
+open3d
+torch
+torchvision
+pycryptodome
+opencv-python
+pydub
+numpy==1.26.4
+black==21.12b0
+uvloop==0.17.0
+setuptools==56.0.0
