@@ -1,0 +1,1 @@
+/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_typesupport_introspection_c/go2_interfaces/msg/rosidl_typesupport_introspection_c__visibility_control.h

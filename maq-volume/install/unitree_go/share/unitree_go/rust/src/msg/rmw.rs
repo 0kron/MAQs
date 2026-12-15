@@ -1,0 +1,1 @@
+/home/mateo/MAQs/maq-volume/build/unitree_go/rosidl_generator_rs/unitree_go/rust/src/msg/rmw.rs

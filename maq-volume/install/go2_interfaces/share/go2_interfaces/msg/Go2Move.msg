@@ -1,0 +1,1 @@
+/home/mateo/MAQs/maq-volume/src/go2_interfaces/msg/Go2Move.msg
