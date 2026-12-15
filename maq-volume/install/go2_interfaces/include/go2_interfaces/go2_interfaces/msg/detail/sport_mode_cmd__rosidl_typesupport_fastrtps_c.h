@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_typesupport_fastrtps_c/go2_interfaces/msg/detail/sport_mode_cmd__rosidl_typesupport_fastrtps_c.h

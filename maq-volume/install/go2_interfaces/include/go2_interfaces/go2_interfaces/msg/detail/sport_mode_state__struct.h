@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_generator_c/go2_interfaces/msg/detail/sport_mode_state__struct.h

@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_typesupport_fastrtps_cpp/go2_interfaces/msg/detail/go2_front_video_data__rosidl_typesupport_fastrtps_cpp.hpp

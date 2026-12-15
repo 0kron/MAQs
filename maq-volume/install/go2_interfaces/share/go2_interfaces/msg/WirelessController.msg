@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/src/go2_interfaces/msg/WirelessController.msg

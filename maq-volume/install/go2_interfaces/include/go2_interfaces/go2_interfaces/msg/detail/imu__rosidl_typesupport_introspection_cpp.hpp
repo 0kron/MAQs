@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_typesupport_introspection_cpp/go2_interfaces/msg/detail/imu__rosidl_typesupport_introspection_cpp.hpp

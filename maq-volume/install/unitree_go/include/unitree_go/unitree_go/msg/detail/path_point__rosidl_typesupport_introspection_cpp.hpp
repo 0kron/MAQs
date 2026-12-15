@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/unitree_go/rosidl_typesupport_introspection_cpp/unitree_go/msg/detail/path_point__rosidl_typesupport_introspection_cpp.hpp

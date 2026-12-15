@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/unitree_go/rosidl_typesupport_introspection_c/unitree_go/msg/rosidl_typesupport_introspection_c__visibility_control.h

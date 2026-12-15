@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/unitree_go/rosidl_generator_c/unitree_go/msg/detail/res__functions.h

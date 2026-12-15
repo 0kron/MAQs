@@ -1,1 +1,0 @@
-/home/mateo/MAQs/maq-volume/build/go2_interfaces/rosidl_generator_cpp/go2_interfaces/msg/detail/motor_state__builder.hpp
