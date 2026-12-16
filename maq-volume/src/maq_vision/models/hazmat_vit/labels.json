@@ -1,0 +1,16 @@
+{
+  "classes": [
+    "flammable_solid",
+    "organic_peroxide",
+    "spontaneously_combustible",
+    "fuel_oil",
+    "corrosive",
+    "oxidizer",
+    "radioactive",
+    "explosives",
+    "poison",
+    "flammable_gas"
+  ],
+  "img_size": 224,
+  "backbone": "vit_small_patch14_dinov2.lvd142m"
+}
