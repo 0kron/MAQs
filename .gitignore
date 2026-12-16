@@ -227,3 +227,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ROS 2 build artifacts
+maq-volume/build/
+maq-volume/install/
+maq-volume/log/
+go2_sim_ws/build/
+go2_sim_ws/install/
+go2_sim_ws/log/
+
+# ML / YOLO / ViT model weights (download from Google Drive)
+*.pt
+*.onnx
