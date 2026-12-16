@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+
 import struct
 import math
 import threading
@@ -176,6 +179,7 @@ class RosBridgeManager:
         self.latest_detections: List[Dict[str, Any]] = []
         self.inference_fps: float = 0.0
         self.inference_ms: float = 0.0
+        self._annotated_last_at: float = 0.0
 
         self.pose: Optional[Dict[str, Any]] = None
         self.pose_at: float = 0.0
@@ -248,11 +252,32 @@ class RosBridgeManager:
             }
 
     def set_perception_toggles(self, toggles: Dict[str, bool]) -> Dict[str, bool]:
+        param_map = {
+            "yolo": "enable_yolo",
+            "qr": "enable_qr",
+            "apriltag": "enable_apriltag",
+            "gauge": "enable_gauge_vit",
+            "hazmat": "enable_hazmat_vit",
+            "acuity": "enable_acuity_vit",
+        }
+        changed = []
         with self._lock:
             for key, val in toggles.items():
                 if key in self.perception_toggles:
                     self.perception_toggles[key] = bool(val)
-            return dict(self.perception_toggles)
+                    if key in param_map:
+                        changed.append((param_map[key], "true" if val else "false"))
+            out = dict(self.perception_toggles)
+        for pname, pval in changed:
+            try:
+                subprocess.Popen(
+                    ["ros2", "param", "set", "/maq_vision_node", pname, pval],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+        return out
 
     def _encode_frame(self, cam: CameraState, bgr_frame: Any) -> Optional[bytes]:
         if cv2 is None or bgr_frame is None:
@@ -452,6 +477,13 @@ class RosBridgeManager:
                     jpeg = self._encode_frame(cam, frame)
                     if jpeg:
                         with self._lock:
+                            if cam_id == "primary" and topic_name != "/maq_vision/annotated_image":
+                                if any(self.perception_toggles.values()) and (now - self._annotated_last_at) < 1.5:
+                                    if topic_name in self.topic_stats:
+                                        self.topic_stats[topic_name].mark(now)
+                                    return
+                            if topic_name == "/maq_vision/annotated_image":
+                                self._annotated_last_at = now
                             cam.latest_jpeg = jpeg
                             cam.last_frame_at = now
                             cam.frame_times.append(now)
@@ -470,6 +502,22 @@ class RosBridgeManager:
             node.create_subscription(
                 Image, profile.camera_secondary, make_image_cb("secondary", profile.camera_secondary), sensor_qos
             )
+            node.create_subscription(
+                Image, "/maq_vision/annotated_image", make_image_cb("primary", "/maq_vision/annotated_image"), sensor_qos
+            )
+            try:
+                from std_msgs.msg import String as RosString
+                def on_vision_detections(msg: RosString) -> None:
+                    try:
+                        data = json.loads(msg.data)
+                        if isinstance(data, list):
+                            with self._lock:
+                                self.latest_detections = data
+                    except Exception:
+                        pass
+                node.create_subscription(RosString, "/maq_vision/detections", on_vision_detections, sensor_qos)
+            except Exception:
+                pass
 
             if profile.battery == "/battery_state":
                 node.create_subscription(BatteryState, profile.battery, on_battery, sensor_qos)

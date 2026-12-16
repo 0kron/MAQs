@@ -227,3 +227,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Trained ML model weights (hosted on Google Drive)
+*.onnx
+*.pt
+*.engine
