@@ -1,6 +1,8 @@
 # MAQs
 MAQs (Unitree Go2) conexión, control, documentación y automatización. 
 
+## [Interfaz de competencia — vista previa, SSH, conducción y mapas](webserver/README.md)
+
 ## TODO
 - [ ] Documentación de Conexión
 - [ ] Limpieza del Doc.
