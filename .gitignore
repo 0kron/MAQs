@@ -232,3 +232,9 @@ __marimo__/
 *.onnx
 *.pt
 *.engine
+
+# Recorded ROS 2 bags & local runtime caches
+bags/
+*.db3
+*.mcap
+webserver/.ros/
