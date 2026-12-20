@@ -123,3 +123,6 @@ canvas { display:block }
 
 .page-inspect .status-group .btn:not(.btn-stop,.btn-clear):hover:not(:disabled){background:#ffffff20}
 .immersive .panel-header .pill {color:white}
+
+.camera-bbox { box-shadow:0 0 0 1px #062c30b0 }
+.camera-bbox-label { font-weight:500; background:#06232deb; color:#91ffde }

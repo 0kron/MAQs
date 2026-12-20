@@ -17,6 +17,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({ telemetry, overhead })
   const mountRef = useRef<HTMLDivElement>(null);
   const robotRef = useRef<any>(null);
   const scan=useRef<Scan>();
+  const [voxelCount,setVoxelCount]=useState(0);
   const [driveMode,setDriveMode]=useState('Points');
   const [mapMode,setMapMode]=useState('Voxels');
   const mode = overhead ? mapMode : driveMode;
@@ -195,8 +196,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({ telemetry, overhead })
   }, [showGrid]);
 
   useEffect(() => {
-    scan.current?.mode(mode);
-  }, [mode]);
+    const localOnly = !!telemetry.cloud_xyz && !telemetry.cloud_pose;
+    scan.current?.mode(mode === 'Voxels' && localOnly ? 'Points' : mode);
+  }, [mode,telemetry.cloud_xyz,telemetry.cloud_pose]);
 
   useEffect(() => {
     const robot = robotRef.current;
@@ -223,22 +225,27 @@ export const MapViewport: React.FC<MapViewportProps> = ({ telemetry, overhead })
 
   useEffect(() => {
     scan.current?.update(telemetry.cloud_xyz,telemetry.cloud_pose ?? null);
+    setVoxelCount(scan.current?.count ?? 0);
   }, [telemetry.cloud_xyz,telemetry.cloud_pose]);
 
   return (
     <div className="panel map-panel" style={{ flex: 1 }}>
       <div className="panel-header">
-        <span>{overhead ? 'Top view' : '3D view'} · {((telemetry.cloud_xyz?.length ?? 0)/3).toLocaleString()} pts</span>
+        <span>{overhead ? 'Top view' : '3D view'} · {((telemetry.cloud_xyz?.length ?? 0)/3).toLocaleString()} pts{mode === 'Voxels' && ' · '+voxelCount.toLocaleString()+' voxels'}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span className={`meta-text ${telemetry.localization_ok ? '' : 'warn'}`}>
-            {telemetry.cloud_pose ? 'Odom' : telemetry.cloud_xyz ? 'Local only' : 'Waiting for scan'}
+            {telemetry.cloud_pose ? 'Odom' : telemetry.cloud_xyz ? 'Local points · waiting for pose' : 'Waiting for scan'}
           </span>
           <button className="btn switch" role="switch" aria-checked={showGrid} onClick={() => setShowGrid((v) => !v)}>
             Grid
           </button>
           <div className="segmented">{['Points','Voxels','Off'].map(m=><button key={m} className="btn" aria-pressed={mode===m} onClick={()=>setMode(m)}>{m}</button>)}</div>
           <button className="btn" onClick={()=>center.current()}>Center</button>
-          <button className="btn" onClick={()=>scan.current?.clear()}>Clear map</button>
+          <button className="btn" onClick={()=>{
+            scan.current?.clear();
+            scan.current?.update(telemetry.cloud_xyz,telemetry.cloud_pose ?? null);
+            setVoxelCount(scan.current?.count ?? 0);
+          }}>Clear map</button>
         </div>
       </div>
       <div className="panel-body" style={{ padding: 0 }}>

@@ -37,8 +37,11 @@ class ViTClassifier:
         if not self.onnx_path.exists():
             raise FileNotFoundError(f"ONNX model not found: {self.onnx_path}")
 
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = 4
+        sess_opts.inter_op_num_threads = 1
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
-        self.session = ort.InferenceSession(str(self.onnx_path), providers=providers)
+        self.session = ort.InferenceSession(str(self.onnx_path), sess_options=sess_opts, providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         self.output_names = [o.name for o in self.session.get_outputs()]
         self.input_size = input_size

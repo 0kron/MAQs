@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """
-ROS 2 two-stage perception node for Unitree Go2 (works on real Go2 & Gazebo sim).
+ROS 2 two-stage perception node for Unitree Go2 (real Go2 & Gazebo sim).
 
-Stage 1: YOLO11n (`yolo11n_v2.onnx`) detects 12 RoboCupRescue classes.
-Stage 2: When YOLO detects `hazmat_label`, `acuity_target`, or `pressure_gauge`,
-         crops the bounding box (+8% padding) and runs the matching Stage-2 ViT
-         (`hazmat_vit`, `acuity_vit`, `gauge_vit`) if that ViT is enabled.
+Supports BOTH:
+  - /camera/image_raw/compressed (sensor_msgs/CompressedImage, 1280x720 JPEG ~60KB @ 15-20 FPS)
+  - /camera/image_raw            (sensor_msgs/Image fallback for Gazebo / raw publishers)
 
-Supports toggling models live at runtime via ROS 2 parameters:
-  ros2 param set /maq_vision_node enable_yolo true
-  ros2 param set /maq_vision_node enable_hazmat_vit true
-  ros2 param set /maq_vision_node enable_acuity_vit true
-  ros2 param set /maq_vision_node enable_gauge_vit true
-  ros2 param set /maq_vision_node enable_apriltag true
-  ros2 param set /maq_vision_node enable_qr true
+Publishes crisp normalized detections on /maq_vision/detections (JSON) so the
+competition UI renders vector boxes directly over the live 720p stream at zero
+bandwidth overhead.
 """
 
 import json
 import os
+
+os.environ.setdefault('OMP_NUM_THREADS', '4')
+os.environ.setdefault('ORT_NUM_THREADS', '4')
+
 import time
 from pathlib import Path
 from typing import Dict, Optional
@@ -26,12 +25,10 @@ import cv2
 import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from cv_bridge import CvBridge
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
-from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
 
 from maq_vision.vit_classifier import ViTClassifier
@@ -46,7 +43,6 @@ STAGE2_TRIGGERS = {
 
 
 def _default_models_dir() -> Path:
-    """Resolve models/ directory (prefers source tree when symlink-installed)."""
     src_models = Path(__file__).resolve().parent.parent / 'models'
     if src_models.exists():
         return src_models
@@ -80,6 +76,37 @@ def _center_square_crop(frame: np.ndarray) -> np.ndarray:
     return frame[y0:y0 + side, x0:x0 + side]
 
 
+def _ros_image_to_bgr(msg: Image) -> Optional[np.ndarray]:
+    enc = (msg.encoding or '').lower()
+    raw = np.frombuffer(msg.data, dtype=np.uint8)
+    if enc in ('bgr8', 'rgb8'):
+        if raw.size < msg.height * msg.step:
+            return None
+        row = raw.reshape((msg.height, msg.step))
+        img = row[:, :msg.width * 3].reshape((msg.height, msg.width, 3))
+        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR) if enc == 'rgb8' else img.copy()
+    if enc in ('bgra8', 'rgba8'):
+        row = raw.reshape((msg.height, msg.step))
+        img = row[:, :msg.width * 4].reshape((msg.height, msg.width, 4))
+        return cv2.cvtColor(img, cv2.COLOR_RGBA2BGR if enc == 'rgba8' else cv2.COLOR_BGRA2BGR)
+    if enc == 'mono8':
+        row = raw.reshape((msg.height, msg.step))
+        img = row[:, :msg.width]
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    return None
+
+
+def _bgr_to_ros_image(bgr: np.ndarray, header) -> Image:
+    out = Image()
+    out.header = header
+    out.height, out.width = bgr.shape[:2]
+    out.encoding = 'bgr8'
+    out.is_bigendian = 0
+    out.step = out.width * 3
+    out.data = np.ascontiguousarray(bgr).tobytes()
+    return out
+
+
 class MaqVisionNode(Node):
     def __init__(self):
         super().__init__('maq_vision_node')
@@ -87,16 +114,14 @@ class MaqVisionNode(Node):
         default_models_path = _default_models_dir()
         default_models = str(default_models_path)
 
-        # Topic & runtime configuration parameters
         self.declare_parameter('image_topic', '/camera/image_raw')
         self.declare_parameter('models_dir', default_models)
-        self.declare_parameter('inference_hz', 5.0)
-        self.declare_parameter('publish_annotated_image', True)
+        self.declare_parameter('inference_hz', 10.0)
+        self.declare_parameter('publish_annotated_image', False)
         self.declare_parameter('yolo_model_path', _default_yolo_path(default_models_path))
-        self.declare_parameter('yolo_conf', 0.40)
+        self.declare_parameter('yolo_conf', 0.25)
 
-        # Runtime model toggles (change anytime via launch args or `ros2 param set`)
-        self.declare_parameter('enable_qr', True)
+        self.declare_parameter('enable_qr', False)
         self.declare_parameter('enable_apriltag', False)
         self.declare_parameter('enable_acuity_vit', False)
         self.declare_parameter('enable_hazmat_vit', False)
@@ -118,8 +143,6 @@ class MaqVisionNode(Node):
             'enable_yolo': bool(self.get_parameter('enable_yolo').value),
         }
 
-        # Lazy-loaded model instances (only loaded into memory when enabled)
-        self.bridge_ = CvBridge()
         self.qr_detector_ = cv2.QRCodeDetector()
         self.aruco_detector_ = None
         self.vit_models_: Dict[str, Optional[ViTClassifier]] = {
@@ -129,15 +152,23 @@ class MaqVisionNode(Node):
         }
         self.yolo_model_ = None
         self.last_infer_time_ = 0.0
+        self.last_compressed_time_ = 0.0
 
         self._sync_loaded_models()
         self.add_on_set_parameters_callback(self._on_params_changed)
 
         image_topic = str(self.get_parameter('image_topic').value)
-        self.sub_ = self.create_subscription(
+        compressed_topic = image_topic.rstrip('/') + '/compressed'
+        self.sub_comp_ = self.create_subscription(
+            CompressedImage,
+            compressed_topic,
+            self.compressed_callback,
+            qos_profile_sensor_data,
+        )
+        self.sub_raw_ = self.create_subscription(
             Image,
             image_topic,
-            self.image_callback,
+            self.raw_callback,
             qos_profile_sensor_data,
         )
         self.det_pub_ = self.create_publisher(String, '/maq_vision/detections', 10)
@@ -145,10 +176,11 @@ class MaqVisionNode(Node):
 
         active = [k.replace('enable_', '') for k, v in self.flags_.items() if v]
         self.get_logger().info(
-            f'maq_vision_node listening on {image_topic} | yolo={self.yolo_model_path_} | active={active}'
+            f'maq_vision_node listening on {compressed_topic} (+ {image_topic} fallback) | active={active}'
         )
 
     def _on_params_changed(self, params: list) -> SetParametersResult:
+        previous = self.flags_.copy()
         for p in params:
             if p.name in self.flags_:
                 self.flags_[p.name] = bool(p.value)
@@ -165,6 +197,21 @@ class MaqVisionNode(Node):
                     self.yolo_model_path_ = new_path
                     self.yolo_model_ = None
         self._sync_loaded_models()
+        unavailable = {
+            "enable_yolo": self.yolo_model_ is None,
+            "enable_apriltag": self.aruco_detector_ is None,
+            **{f"enable_{key}_vit": model is None for key, model in self.vit_models_.items()},
+        }
+        for p in params:
+            if p.value and unavailable.get(p.name):
+                self.flags_ = previous
+                label = p.name.removeprefix("enable_")
+                return SetParametersResult(successful=False, reason=f"Failed to load {label}. Check vision logs.")
+        if not any(self.flags_.values()):
+            # Clear stale boxes on UI immediately when all toggles are turned off
+            out = String()
+            out.data = '[]'
+            self.det_pub_.publish(out)
         return SetParametersResult(successful=True)
 
     def _sync_loaded_models(self) -> None:
@@ -199,63 +246,116 @@ class MaqVisionNode(Node):
 
         if self.flags_['enable_yolo'] and self.yolo_model_ is None:
             try:
+                if not Path(self.yolo_model_path_).is_file():
+                    raise FileNotFoundError(self.yolo_model_path_)
                 from ultralytics import YOLO
                 self.yolo_model_ = YOLO(self.yolo_model_path_, task='detect')
                 self.get_logger().info(f'Loaded YOLO model from {self.yolo_model_path_}')
             except Exception as exc:
                 self.get_logger().error(f'Failed to load YOLO ({self.yolo_model_path_}): {exc}')
 
-    def image_callback(self, msg: Image) -> None:
+    def compressed_callback(self, msg: CompressedImage) -> None:
+        self.last_compressed_time_ = time.monotonic()
+        if not any(self.flags_.values()):
+            return
+        if self.inference_hz_ > 0 and (self.last_compressed_time_ - self.last_infer_time_) < (1.0 / self.inference_hz_):
+            return
+        buf = np.frombuffer(msg.data, dtype=np.uint8)
+        frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if frame is not None:
+            self._process_frame(frame, msg.header)
+
+    def raw_callback(self, msg: Image) -> None:
         now = time.monotonic()
+        # Prefer compressed stream whenever it is active
+        if (now - self.last_compressed_time_) < 2.0:
+            return
+        if not any(self.flags_.values()):
+            return
         if self.inference_hz_ > 0 and (now - self.last_infer_time_) < (1.0 / self.inference_hz_):
             return
-        self.last_infer_time_ = now
+        frame = _ros_image_to_bgr(msg)
+        if frame is not None:
+            self._process_frame(frame, msg.header)
 
-        frame = self.bridge_.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+    def _process_frame(self, frame: np.ndarray, header) -> None:
+        t_start = time.monotonic()
+        self.last_infer_time_ = t_start
+        H, W = frame.shape[:2]
         annotated = frame.copy() if self.publish_annotated_ else None
         detections = []
         hud_lines = []
+        det_idx = 0
 
         # 1. QR Code
         if self.flags_['enable_qr']:
-            qr_text, pts, _ = self.qr_detector_.detectAndDecode(frame)
+            try:
+                qr_text, pts, _ = self.qr_detector_.detectAndDecode(frame)
+            except Exception:
+                qr_text, pts = '', None
             if qr_text:
-                detections.append({'model': 'qr', 'label': qr_text, 'conf': 1.0})
+                bbox_norm = [0.02, 0.02, 0.2, 0.1]
+                if pts is not None and len(pts) > 0:
+                    p = pts.reshape(-1, 2)
+                    x1, y1 = float(p[:, 0].min()), float(p[:, 1].min())
+                    x2, y2 = float(p[:, 0].max()), float(p[:, 1].max())
+                    bbox_norm = [x1 / W, y1 / H, (x2 - x1) / W, (y2 - y1) / H]
+                    if annotated is not None:
+                        cv2.polylines(annotated, [p.astype(int)], True, (0, 255, 0), 2)
+                detections.append({
+                    'id': f'qr_{det_idx}',
+                    'model': 'qr',
+                    'label': 'QR',
+                    'payload': qr_text,
+                    'confidence': 1.0,
+                    'bbox': [round(v, 4) for v in bbox_norm],
+                })
+                det_idx += 1
                 hud_lines.append(f'QR: {qr_text}')
-                if annotated is not None and pts is not None:
-                    cv2.polylines(annotated, [pts.astype(int)], True, (0, 255, 0), 2)
 
         # 2. AprilTag (36h11)
         if self.flags_['enable_apriltag'] and self.aruco_detector_ is not None:
             corners, ids, _ = self.aruco_detector_.detectMarkers(frame)
             if ids is not None:
                 for tag_id, c in zip(ids.flatten(), corners):
-                    detections.append({'model': 'apriltag', 'label': str(int(tag_id)), 'conf': 1.0})
+                    p = c.reshape(-1, 2)
+                    x1, y1 = float(p[:, 0].min()), float(p[:, 1].min())
+                    x2, y2 = float(p[:, 0].max()), float(p[:, 1].max())
+                    detections.append({
+                        'id': f'tag_{tag_id}_{det_idx}',
+                        'model': 'apriltag',
+                        'label': f'AprilTag #{int(tag_id)}',
+                        'payload': str(int(tag_id)),
+                        'confidence': 1.0,
+                        'bbox': [round(x1 / W, 4), round(y1 / H, 4), round((x2 - x1) / W, 4), round((y2 - y1) / H, 4)],
+                    })
+                    det_idx += 1
                     hud_lines.append(f'AprilTag: {int(tag_id)}')
                     if annotated is not None:
-                        cv2.polylines(annotated, [c.astype(int)], True, (255, 200, 0), 2)
+                        cv2.polylines(annotated, [p.astype(int)], True, (255, 200, 0), 2)
 
         # 3. Stage-1 YOLO + Stage-2 Box-Cropped ViTs
         yolo_active = self.flags_['enable_yolo'] and self.yolo_model_ is not None
         if yolo_active:
-            results = self.yolo_model_.predict(frame, conf=self.yolo_conf_, verbose=False)
+            results = self.yolo_model_.predict(frame, conf=self.yolo_conf_, imgsz=640, verbose=False)
             for r in results:
                 for box in r.boxes:
                     cls_id = int(box.cls[0])
                     conf = float(box.conf[0])
                     label = str(r.names.get(cls_id, cls_id))
                     x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
+                    bbox_norm = [
+                        round(max(0.0, x1 / W), 4),
+                        round(max(0.0, y1 / H), 4),
+                        round(min(1.0, (x2 - x1) / W), 4),
+                        round(min(1.0, (y2 - y1) / H), 4),
+                    ]
 
-                    det_entry = {
-                        'model': 'yolo',
-                        'label': label,
-                        'conf': round(conf, 4),
-                        'bbox': [x1, y1, x2, y2],
-                    }
                     box_color = (0, 220, 0)
-                    display_text = f'{label} {conf:.2f}'
+                    display_label = label
+                    display_conf = conf
+                    payload = None
 
-                    # Invoke matching Stage-2 ViT on the cropped bounding box
                     trigger = STAGE2_TRIGGERS.get(label)
                     if trigger is not None:
                         vit_key, flag_name, trig_color = trigger
@@ -266,26 +366,28 @@ class MaqVisionNode(Node):
                                 res = vit_model.predict_detailed(crop)
                                 sub_label = str(res['label'])
                                 sub_conf = float(res['conf'])
-                                det_entry['stage2'] = res
                                 box_color = trig_color
-                                display_text = f'{vit_key.upper()}: {sub_label} ({sub_conf * 100:.0f}%)'
-                                detections.append({
-                                    'model': f'{vit_key}_vit',
-                                    'label': sub_label,
-                                    'conf': round(sub_conf, 4),
-                                    'bbox': [x1, y1, x2, y2],
-                                })
-                                hud_lines.append(display_text)
+                                display_label = vit_key.upper()
+                                payload = sub_label
+                                display_conf = sub_conf
+                                hud_lines.append(f'{vit_key.upper()}: {sub_label} ({sub_conf * 100:.0f}%)')
 
-                    detections.append(det_entry)
+                    detections.append({
+                        'id': f'det_{det_idx}',
+                        'model': 'yolo',
+                        'label': display_label,
+                        'confidence': round(display_conf, 4),
+                        'payload': payload,
+                        'bbox': bbox_norm,
+                    })
+                    det_idx += 1
+
                     if annotated is not None:
+                        txt = f'{display_label}: {payload} ({display_conf*100:.0f}%)' if payload else f'{label} {conf:.2f}'
                         cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2)
-                        cv2.putText(
-                            annotated, display_text, (x1, max(20, y1 - 6)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, box_color, 2,
-                        )
+                        cv2.putText(annotated, txt, (x1, max(20, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, box_color, 2)
         else:
-            # Standalone ViT fallback when YOLO is OFF (uses centered square crop)
+            # Standalone ViT fallback when YOLO is OFF (centered square crop)
             crop = _center_square_crop(frame)
             for key, flag_name in (
                 ('acuity', 'enable_acuity_vit'),
@@ -295,24 +397,28 @@ class MaqVisionNode(Node):
                 model = self.vit_models_.get(key)
                 if self.flags_[flag_name] and model is not None:
                     res = model.predict_detailed(crop)
-                    label, conf = str(res['label']), float(res['conf'])
-                    detections.append({'model': f'{key}_vit', 'label': label, 'conf': round(conf, 4)})
-                    hud_lines.append(f'{key}_vit: {label} ({conf:.2f})')
+                    sub_label, sub_conf = str(res['label']), float(res['conf'])
+                    detections.append({
+                        'id': f'{key}_{det_idx}',
+                        'model': f'{key}_vit',
+                        'label': key.upper(),
+                        'payload': sub_label,
+                        'confidence': round(sub_conf, 4),
+                        'bbox': [0.25, 0.15, 0.50, 0.70],
+                    })
+                    det_idx += 1
+                    hud_lines.append(f'{key}_vit: {sub_label} ({sub_conf:.2f})')
 
-        if detections:
-            out = String()
-            out.data = json.dumps(detections)
-            self.det_pub_.publish(out)
+        elapsed_ms = (time.monotonic() - t_start) * 1000.0
+        out = String()
+        out.data = json.dumps({'detections': detections, 'inference_ms': round(elapsed_ms, 1),
+                               'image_width': W, 'image_height': H})
+        self.det_pub_.publish(out)
 
         if annotated is not None:
             for idx, line in enumerate(hud_lines):
-                cv2.putText(
-                    annotated, line, (12, 26 + idx * 24),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2,
-                )
-            img_msg = self.bridge_.cv2_to_imgmsg(annotated, encoding='bgr8')
-            img_msg.header = msg.header
-            self.img_pub_.publish(img_msg)
+                cv2.putText(annotated, line, (12, 26 + idx * 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
+            self.img_pub_.publish(_bgr_to_ros_image(annotated, header))
 
 
 def main(args=None):

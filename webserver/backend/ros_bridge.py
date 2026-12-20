@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-import subprocess
+from io import BytesIO
+from PIL import Image as PillowImage
 
 import struct
 import math
@@ -27,7 +28,7 @@ try:
     from nav_msgs.msg import Odometry  # type: ignore
     from rclpy.node import Node  # type: ignore
     from rclpy.qos import QoSProfile, ReliabilityPolicy  # type: ignore
-    from sensor_msgs.msg import BatteryState, Image, Imu, PointCloud2  # type: ignore
+    from sensor_msgs.msg import BatteryState, CompressedImage, Image, Imu, PointCloud2  # type: ignore
 
     RCLPY_AVAILABLE = True
 except ImportError:  # pragma: no cover
@@ -41,6 +42,11 @@ except ImportError:  # pragma: no cover
     UNITREE_GO_AVAILABLE = False
 
 
+VISION_PARAMS = {
+    "yolo": "enable_yolo", "qr": "enable_qr", "apriltag": "enable_apriltag",
+    "gauge": "enable_gauge_vit", "hazmat": "enable_hazmat_vit", "acuity": "enable_acuity_vit",
+}
+
 RESOLUTION_PRESETS: Dict[str, Optional[Tuple[int, int]]] = {
     "native": None,
     "1080p": (1920, 1080),
@@ -52,6 +58,8 @@ RESOLUTION_PRESETS: Dict[str, Optional[Tuple[int, int]]] = {
 @dataclass
 class CameraState:
     cam_id: str
+    source_size: Tuple[int,int] = (0,0)
+    source: str = ""
     resolution: str = "native"
     target_fps: int = 30
     jpeg_quality: int = 92
@@ -104,7 +112,10 @@ def _cloud_packet(msg, pose):
     ], axis=-1).reshape(-1, 3)
     if len(points) > 40000:
         points = points[np.linspace(0, len(points)-1, 40000, dtype=int)]
-    points = points[np.all(np.abs(points) < [50,50,10], axis=1)]
+    # Body-frame floor is typically around -0.30 m. In odom the origin
+    # may be far from the robot, so avoid clipping by absolute position.
+    keep = np.isfinite(points).all(axis=1) & np.any(points != 0, axis=1)
+    points = points[keep]
     header = [pose[k] for k in ("x","y","z","qx","qy","qz","qw")] if pose else [math.nan]*7
     return struct.pack("<7f", *header) + points.astype("<f4", copy=False).tobytes()
 
@@ -179,7 +190,10 @@ class RosBridgeManager:
         self.latest_detections: List[Dict[str, Any]] = []
         self.inference_fps: float = 0.0
         self.inference_ms: float = 0.0
-        self._annotated_last_at: float = 0.0
+        self.vision_error: Optional[str] = None
+        self._last_compressed_at: float = 0.0
+        self._det_times: deque = deque(maxlen=20)
+        self._param_client: Any = None
 
         self.pose: Optional[Dict[str, Any]] = None
         self.pose_at: float = 0.0
@@ -203,6 +217,7 @@ class RosBridgeManager:
 
     def _init_topic_stats(self, profile: TopicProfile) -> None:
         self.topic_stats = {
+            "/maq_vision/detections": TopicStats("/maq_vision/detections", "std_msgs/msg/String"),
             profile.odom: TopicStats(profile.odom, "nav_msgs/msg/Odometry"),
             profile.imu: TopicStats(profile.imu, "sensor_msgs/msg/Imu"),
             profile.cloud_base: TopicStats(profile.cloud_base, "sensor_msgs/msg/PointCloud2"),
@@ -252,32 +267,124 @@ class RosBridgeManager:
             }
 
     def set_perception_toggles(self, toggles: Dict[str, bool]) -> Dict[str, bool]:
-        param_map = {
-            "yolo": "enable_yolo",
-            "qr": "enable_qr",
-            "apriltag": "enable_apriltag",
-            "gauge": "enable_gauge_vit",
-            "hazmat": "enable_hazmat_vit",
-            "acuity": "enable_acuity_vit",
-        }
-        changed = []
+        """Only reflect toggles acknowledged by the running ROS node."""
+        changes = [(key, bool(v)) for key, v in toggles.items() if key in VISION_PARAMS]
+        client = self._param_client
+        if not client or not client.service_is_ready():
+            self.vision_error = "Vision node unavailable"
+            return dict(self.perception_toggles)
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        from rcl_interfaces.srv import SetParameters
+        request = SetParameters.Request()
+        for key, value in changes:
+            request.parameters.append(Parameter(
+                name=VISION_PARAMS[key],
+                value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=value),
+            ))
+        done = threading.Event()
+        future = client.call_async(request)
+        future.add_done_callback(lambda _: done.set())
+        # This runs on FastAPI's worker thread. ROS continues to spin independently.
+        if not done.wait(8):
+            self.vision_error = "Vision node did not respond"
+            return dict(self.perception_toggles)
+        try:
+            results = future.result().results
+        except Exception:
+            self.vision_error = "Could not update vision models"
+            return dict(self.perception_toggles)
         with self._lock:
-            for key, val in toggles.items():
-                if key in self.perception_toggles:
-                    self.perception_toggles[key] = bool(val)
-                    if key in param_map:
-                        changed.append((param_map[key], "true" if val else "false"))
-            out = dict(self.perception_toggles)
-        for pname, pval in changed:
+            self.vision_error = None
+            for (key, value), result in zip(changes, results):
+                if result.successful:
+                    self.perception_toggles[key] = value
+                else:
+                    self.vision_error = result.reason or f"Cannot enable {key}"
+            if not any(self.perception_toggles.values()):
+                self.latest_detections = []
+                self._det_times.clear()
+            return dict(self.perception_toggles)
+
+    def receive_compressed(self, data: bytes, now: float) -> None:
+        cam = self.cameras["primary"]
+        if now - cam.last_frame_at < .95 / cam.target_fps:
+            return
+        # Read the actual source dimensions, even after a resolution change.
+        if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+            return
+        try:
+            with PillowImage.open(BytesIO(data), formats=["JPEG"]) as image:
+                w, h = image.size
+        except (OSError, ValueError):
+            return
+        target = RESOLUTION_PRESETS[cam.resolution]
+        resize = target and (w > target[0] or h > target[1])
+        # Never recompress a native camera JPEG unless bandwidth reduction was requested.
+        passthrough = not resize and cam.jpeg_quality >= 95
+        jpeg = data
+        if not passthrough:
+            frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            jpeg = self._encode_frame(cam, frame)
+            if not jpeg:
+                return
+        with self._lock:
+            self._last_compressed_at = now
+            cam.source_size = (w, h)
+            if passthrough:
+                cam.width, cam.height = w, h
+            cam.source = "JPEG" if passthrough else "JPEG resized" if resize else "JPEG re-encoded"
+            cam.latest_jpeg = jpeg
+            cam.last_frame_at = now
+            cam.frame_times.append(now)
+            self.topic_stats[self.config.active_profile().camera_primary].mark(now)
+
+    def receive_detections(self, data: str, now: float) -> None:
+        payload = json.loads(data)
+        legacy = isinstance(payload, list)
+        if legacy:
+            payload = {"detections": payload}
+        if not isinstance(payload, dict) or not isinstance(payload.get("detections"), list):
+            return
+        width, height = self.cameras["primary"].source_size
+        width = payload.get("image_width") or width
+        height = payload.get("image_height") or height
+        normalized = []
+        for i, item in enumerate(payload["detections"]):
+            if not isinstance(item, dict):
+                continue
             try:
-                subprocess.Popen(
-                    ["ros2", "param", "set", "/maq_vision_node", pname, pval],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except Exception:
-                pass
-        return out
+                x, y, a, b = map(float, item.get("bbox", []))
+                if not all(map(math.isfinite, (x,y,a,b))):
+                    continue
+                if legacy and max(x,y,a,b) > 1:
+                    if not width or not height:
+                        continue
+                    x, y, right, bottom = x/width, y/height, a/width, b/height
+                else:
+                    right, bottom = x+a, y+b
+                x, y = max(0.,x), max(0.,y)
+                w, h = min(1.,right)-x, min(1.,bottom)-y
+                if w <= 0 or h <= 0:
+                    continue
+                det = dict(item, id=item.get("id") or f"det_{i}", bbox=[x,y,w,h])
+                score = item.get("confidence", item.get("conf"))
+                if score is not None and math.isfinite(float(score)):
+                    det["confidence"] = float(score)
+                else:
+                    det.pop("confidence", None)
+                normalized.append(det)
+            except (TypeError, ValueError):
+                continue
+        ms = float(payload.get("inference_ms", 0.))
+        with self._lock:
+            self.latest_detections = normalized
+            self.inference_ms = ms if math.isfinite(ms) else 0.
+            if self._det_times and now-self._det_times[-1] > self.config.telemetry_stale_s:
+                self._det_times.clear()
+            self._det_times.append(now)
+            span = now - self._det_times[0]
+            self.inference_fps = round((len(self._det_times)-1)/span, 1) if span else 0.
+            self.topic_stats["/maq_vision/detections"].mark(now)
 
     def _encode_frame(self, cam: CameraState, bgr_frame: Any) -> Optional[bytes]:
         if cv2 is None or bgr_frame is None:
@@ -330,12 +437,14 @@ class RosBridgeManager:
             imu_age = (now - self.imu_at) if self.imu_at > 0 else None
             cloud_age = (now - self.cloud_at) if self.cloud_at > 0 else None
 
+            vision_fresh = bool(self._det_times and now - self._det_times[-1] <= stale_s)
             cam_meta = {}
             for cid, cam in self.cameras.items():
                 age = (now - cam.last_frame_at) if cam.last_frame_at > 0 else None
                 status = "disconnected" if age is None else ("frozen" if age > self.config.video_frozen_s else "live")
                 cam_meta[cid] = {
                     "status": status,
+                    "source": cam.source,
                     "age_s": round(age, 2) if age is not None else None,
                     "fps": cam.fps,
                     "width": cam.width,
@@ -384,9 +493,11 @@ class RosBridgeManager:
                 "cameras": cam_meta,
                 "perception": {
                     "toggles": dict(self.perception_toggles),
-                    "inference_fps": self.inference_fps,
-                    "inference_ms": self.inference_ms,
-                    "detections": list(self.latest_detections),
+                    "fresh": vision_fresh,
+                    "error": self.vision_error,
+                    "inference_fps": self.inference_fps if vision_fresh else 0,
+                    "inference_ms": self.inference_ms if vision_fresh else 0,
+                    "detections": list(self.latest_detections) if vision_fresh else [],
                 },
                 "topics": topics,
                 "thresholds": {
@@ -401,6 +512,28 @@ class RosBridgeManager:
             rclpy.init()
             profile = self.config.active_profile()
             node = Node("maqs_competition_backend")
+            from rcl_interfaces.srv import GetParameters, SetParameters
+            self._param_client = node.create_client(SetParameters, "/maq_vision_node/set_parameters")
+            reader = node.create_client(GetParameters, "/maq_vision_node/get_parameters")
+            pending = None
+
+            def sync_models():
+                nonlocal pending
+                if not reader.service_is_ready() or (pending and not pending.done()):
+                    return
+                pending = reader.call_async(GetParameters.Request(names=list(VISION_PARAMS.values())))
+                pending.add_done_callback(read_models)
+
+            def read_models(future):
+                if future.cancelled() or future.exception():
+                    return
+                with self._lock:
+                    for key, value in zip(VISION_PARAMS, future.result().values):
+                        self.perception_toggles[key] = value.bool_value
+                    if self.vision_error == "Vision node unavailable":
+                        self.vision_error = None
+
+            node.create_timer(2., sync_models)
             reliability = (ReliabilityPolicy.BEST_EFFORT if profile.name in ("webrtc","sim")
                            else ReliabilityPolicy.RELIABLE)
             sensor_qos = QoSProfile(depth=2, reliability=reliability)
@@ -470,6 +603,8 @@ class RosBridgeManager:
                     if cv2 is None or np is None:
                         return
                     now = time.monotonic()
+                    if cam_id == "primary" and (now - self._last_compressed_at) < 2.0:
+                        return
                     cam = self.cameras[cam_id]
                     if cam.last_frame_at > 0 and (now - cam.last_frame_at) < (0.95 / max(1, cam.target_fps)):
                         return
@@ -477,13 +612,8 @@ class RosBridgeManager:
                     jpeg = self._encode_frame(cam, frame)
                     if jpeg:
                         with self._lock:
-                            if cam_id == "primary" and topic_name != "/maq_vision/annotated_image":
-                                if any(self.perception_toggles.values()) and (now - self._annotated_last_at) < 1.5:
-                                    if topic_name in self.topic_stats:
-                                        self.topic_stats[topic_name].mark(now)
-                                    return
-                            if topic_name == "/maq_vision/annotated_image":
-                                self._annotated_last_at = now
+                            cam.source_size = (msg.width, msg.height)
+                            cam.source = "ROS image"
                             cam.latest_jpeg = jpeg
                             cam.last_frame_at = now
                             cam.frame_times.append(now)
@@ -496,28 +626,26 @@ class RosBridgeManager:
             if profile.name != "webrtc":
                 node.create_subscription(Imu, profile.imu, on_imu, sensor_qos)
             node.create_subscription(PointCloud2, profile.cloud_base, on_cloud, sensor_qos)
+            cam_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
             node.create_subscription(
-                Image, profile.camera_primary, make_image_cb("primary", profile.camera_primary), sensor_qos
+                Image, profile.camera_primary, make_image_cb("primary", profile.camera_primary), cam_qos
             )
             node.create_subscription(
-                Image, profile.camera_secondary, make_image_cb("secondary", profile.camera_secondary), sensor_qos
+                Image, profile.camera_secondary, make_image_cb("secondary", profile.camera_secondary), cam_qos
             )
             node.create_subscription(
-                Image, "/maq_vision/annotated_image", make_image_cb("primary", "/maq_vision/annotated_image"), sensor_qos
+                CompressedImage, profile.camera_primary.rstrip("/") + "/compressed",
+                lambda msg: self.receive_compressed(bytes(msg.data), time.monotonic()), cam_qos
             )
-            try:
-                from std_msgs.msg import String as RosString
-                def on_vision_detections(msg: RosString) -> None:
-                    try:
-                        data = json.loads(msg.data)
-                        if isinstance(data, list):
-                            with self._lock:
-                                self.latest_detections = data
-                    except Exception:
-                        pass
-                node.create_subscription(RosString, "/maq_vision/detections", on_vision_detections, sensor_qos)
-            except Exception:
-                pass
+            from std_msgs.msg import String as RosString
+
+            def on_vision_detections(msg: RosString) -> None:
+                try:
+                    self.receive_detections(msg.data, time.monotonic())
+                except (TypeError, ValueError) as exc:
+                    node.get_logger().warning(f"Invalid vision message: {exc}", throttle_duration_sec=5)
+
+            node.create_subscription(RosString, "/maq_vision/detections", on_vision_detections, cam_qos)
 
             if profile.battery == "/battery_state":
                 node.create_subscription(BatteryState, profile.battery, on_battery, sensor_qos)
@@ -540,6 +668,8 @@ class RosBridgeManager:
                             cam.latest_jpeg = jpeg
                             cam.last_frame_at = now
                             cam.frame_times.append(now)
+                            cam.source_size = (frame.shape[1],frame.shape[0])
+                            cam.source = "Front video"
 
                 def on_lowstate(msg: LowState) -> None:
                     now = time.monotonic()

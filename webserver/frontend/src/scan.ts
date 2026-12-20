@@ -10,6 +10,9 @@ function height(z:number) {
 
 export class Scan {
   private cells = new Map<string,number>();
+  private keys: string[]=[];
+  private next=0;
+  get count() { return this.cells.size; }
   private pointGeometry = new THREE.BufferGeometry();
   private positions = new THREE.BufferAttribute(new Float32Array(limit*3),3);
   private colors = new THREE.BufferAttribute(new Float32Array(limit*3),3);
@@ -32,6 +35,8 @@ export class Scan {
 
   clear() {
     this.cells.clear();
+    this.keys.length=0;
+    this.next=0;
     this.cubes.count=0;
   }
 
@@ -57,12 +62,11 @@ export class Scan {
       const x=Math.round(p.x/cell),y=Math.round(p.y/cell),z=Math.round(p.z/cell);
       const key=x+','+y+','+z;
       if(this.cells.has(key)) continue;
-      let index=this.cells.size;
-      if(index===limit) {
-        const [old,slot]=this.cells.entries().next().value!;
-        this.cells.delete(old);
-        index=slot;
-      }
+      // Recycle the oldest instance in constant time, even on a full map.
+      const index=this.next;
+      this.next=(index+1)%limit;
+      if(this.keys[index]!==undefined) this.cells.delete(this.keys[index]);
+      this.keys[index]=key;
       this.cells.set(key,index);
       this.cubes.setMatrixAt(index,this.matrix.makeTranslation(x*cell,y*cell,z*cell));
       this.cubes.setColorAt(index,color);

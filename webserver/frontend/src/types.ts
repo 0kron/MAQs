@@ -26,6 +26,7 @@ export interface AuthorityState {
 }
 
 export interface CameraMeta {
+  source?: string;
   status: 'live' | 'frozen' | 'disconnected';
   age_s: number | null;
   fps: number;
@@ -38,7 +39,7 @@ export interface CameraMeta {
 
 export interface Detection {
   id: string;
-  module: string;
+  model: string;
   label: string;
   confidence?: number;
   payload?: string;
@@ -80,6 +81,8 @@ export interface TelemetryState {
   cameras: Record<string, CameraMeta>;
   perception: {
     toggles: Record<string, boolean>;
+    fresh?: boolean;
+    error?: string | null;
     inference_fps: number;
     inference_ms: number;
     detections: Detection[];

@@ -46,8 +46,8 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
                 <option value="720p">720p</option>
                 <option value="480p">480p</option>
               </select>
-              <select aria-label="JPEG quality" value={meta.jpeg_quality} onChange={e=>onUpdateSettings({jpeg_quality:Number(e.target.value)})}>
-                {[98,95,92,80,65].map(q=><option key={q} value={q}>JPEG {q}</option>)}
+              <select aria-label="JPEG quality" value={meta.source?.startsWith("JPEG") ? Math.min(95,meta.jpeg_quality) : meta.jpeg_quality} onChange={e=>onUpdateSettings({jpeg_quality:Number(e.target.value)})}>
+                {(meta.source?.startsWith('JPEG') ? [95,92,80,65] : [98,95,92,80,65]).map(q=><option key={q} value={q}>{meta.source?.startsWith('JPEG') && q >= 95 && meta.source !== 'JPEG resized' ? 'Original JPEG' : 'JPEG '+q}</option>)}
               </select>
               <select
                 aria-label={`${title} FPS`}
@@ -78,7 +78,7 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
             <>
               <div className="frame" style={{'--ratio':meta.width && meta.height ? meta.width/meta.height : 16/9} as React.CSSProperties}>
               <img src={demo ? "/chart.svg" : `/api/camera/${camId}/stream`} alt={title} />
-              {detections.map((det) => (
+              {isLive && detections.map((det) => (
                 <div
                   key={det.id}
                   className="camera-bbox"
@@ -89,7 +89,7 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
                     height: `${det.bbox[3] * 100}%`,
                   }}
                 >
-                  <div className="camera-bbox-label">
+                  <div className="camera-bbox-label" style={{bottom:det.bbox[1] < .10 ? "auto" : "100%", left:det.bbox[0] > .75 ? "auto" : -2, right:det.bbox[0] > .75 ? 0 : "auto"}}>
                     {det.label}
                     {det.confidence !== undefined ? ` ${(det.confidence * 100).toFixed(0)}%` : ''}
                     {det.payload ? ` · ${det.payload}` : ''}
