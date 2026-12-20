@@ -47,13 +47,15 @@ def generate_launch_description():
     # Launch arguments
     use_sim_time = LaunchConfiguration('use_sim_time', default='false')
     with_rviz = LaunchConfiguration('rviz', default='true')
-    with_foxglove = LaunchConfiguration('foxglove', default='true')
+    with_foxglove = LaunchConfiguration('foxglove', default='false')
     with_joystick = LaunchConfiguration('joystick', default='true')
+    with_3d_map = LaunchConfiguration('map3d', default='false')
     
     launch_args = [
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2'),
-        DeclareLaunchArgument('foxglove', default_value='true', description='Launch Foxglove Bridge'),
+        DeclareLaunchArgument('foxglove', default_value='false', description='Launch Foxglove Bridge'),
         DeclareLaunchArgument('joystick', default_value='true', description='Launch joystick control'),
+        DeclareLaunchArgument('map3d', default_value='false', description='Enable heavy 3D .ply pointcloud aggregator'),
     ]
     
     # Load URDF
@@ -85,11 +87,12 @@ def generate_launch_description():
                 'conn_type': conn_type
             }],
         ),
-        # LiDAR processing node
+        # Optional 3D .ply pointcloud aggregator (off by default: consumes ~2.5M pts/10s and lags 2D SLAM)
         Node(
             package='lidar_processor_cpp',
             executable='lidar_to_pointcloud_node',
             name='lidar_to_pointcloud',
+            condition=IfCondition(with_3d_map),
             remappings=[
                 ('robot0/point_cloud2', 'point_cloud2'),
             ] if conn_mode == 'single' else [],
@@ -99,11 +102,11 @@ def generate_launch_description():
                 'map_save': save_map
             }],
         ),
-        # Point cloud aggregator - maximized for full coverage
         Node(
             package='lidar_processor_cpp',
             executable='pointcloud_aggregator_node',
             name='pointcloud_aggregator',
+            condition=IfCondition(with_3d_map),
             parameters=[{
                 'max_range': 20.0,
                 'min_range': 0.3,
@@ -113,19 +116,19 @@ def generate_launch_description():
                 'publish_rate': 20.0
             }],
         ),
-        # PointCloud to LaserScan converter - maximum coverage
+        # PointCloud to LaserScan converter - direct from /point_cloud2, filtering floor/ceiling
         Node(
             package='pointcloud_to_laserscan',
             executable='pointcloud_to_laserscan_node',
             name='go2_pointcloud_to_laserscan',
             remappings=[
-                ('cloud_in', '/pointcloud/filtered'),
+                ('cloud_in', '/point_cloud2'),
                 ('scan', '/scan'),
             ],
             parameters=[{
                 'target_frame': 'base_link',
-                'max_height': 3.0,
-                'min_height': -1.0,
+                'max_height': 1.0,
+                'min_height': -0.10,
                 'angle_min': -3.14159,
                 'angle_max': 3.14159,
                 'angle_increment': 0.00872665,

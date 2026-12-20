@@ -228,17 +228,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Trained ML model weights (hosted on Google Drive)
-*.onnx
-*.pt
-*.engine
-
-# Recorded ROS 2 bags & local runtime caches
-bags/
-*.db3
-*.mcap
-webserver/.ros/
-
 # ROS 2 workspace build artifacts
 go2_sim_ws/build/
 go2_sim_ws/install/
@@ -247,6 +236,14 @@ maq-volume/build/
 maq-volume/install/
 maq-volume/log/
 
-# ML / YOLO / ViT weights
-*.pt
+# Trained ML model weights (hosted on Google Drive)
 *.onnx
+*.pt
+*.engine
+
+# Recorded ROS 2 bags, runtime caches & frontend dependencies
+bags/
+*.db3
+*.mcap
+webserver/.ros/
+node_modules/

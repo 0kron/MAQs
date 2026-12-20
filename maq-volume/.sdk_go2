@@ -1,9 +1,7 @@
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces>
     <NetworkInterface address="192.168.123.99" priority="default" multicast="default" />
 </Interfaces></General></Domain></CycloneDDS>'
-
 export CONN_TYPE="cyclonedds"
 
 # mcu
