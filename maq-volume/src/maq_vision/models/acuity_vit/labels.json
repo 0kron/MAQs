@@ -1,0 +1,75 @@
+{
+  "classes": [
+    "1A",
+    "1B",
+    "1",
+    "1C",
+    "1D",
+    "2A",
+    "2B",
+    "2",
+    "2C",
+    "2D"
+  ],
+  "ring_colors": [
+    "orange",
+    "red",
+    "yellow",
+    "green",
+    "blue"
+  ],
+  "gap_dirs": [
+    "N",
+    "NE",
+    "E",
+    "SE",
+    "S",
+    "SW",
+    "W",
+    "NW"
+  ],
+  "target_meta": {
+    "1A": [
+      "orange",
+      "NE"
+    ],
+    "1B": [
+      "red",
+      "E"
+    ],
+    "1": [
+      "yellow",
+      "N"
+    ],
+    "1C": [
+      "green",
+      "SE"
+    ],
+    "1D": [
+      "blue",
+      "S"
+    ],
+    "2A": [
+      "red",
+      "W"
+    ],
+    "2B": [
+      "green",
+      "NW"
+    ],
+    "2": [
+      "orange",
+      "SW"
+    ],
+    "2C": [
+      "blue",
+      "N"
+    ],
+    "2D": [
+      "yellow",
+      "NE"
+    ]
+  },
+  "img_size": 224,
+  "backbone": "vit_small_patch14_dinov2.lvd142m"
+}

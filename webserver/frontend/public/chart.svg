@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<defs><pattern id="grid" width="60" height="60" patternUnits="userSpaceOnUse"><path d="M60 0H0V60" stroke="#8ea5bb" stroke-width="2" fill="none"/></pattern>
+<pattern id="lines" width="8" height="12" patternUnits="userSpaceOnUse"><path d="M0 0V12" stroke="white" stroke-width="6"/></pattern></defs>
+<rect width="1920" height="1080" fill="#152638"/><rect width="1920" height="1080" fill="url(#grid)"/>
+<circle cx="960" cy="540" r="478" stroke="white" fill="#102031" stroke-width="5"/>
+<rect x="120" y="300" width="240" height="210" fill="#eee"/><rect x="360" y="300" width="240" height="210" fill="#ffce47"/><rect x="600" y="300" width="240" height="210" fill="#2ce1dd"/><rect x="840" y="300" width="240" height="210" fill="#44cb7a"/><rect x="1080" y="300" width="240" height="210" fill="#f766af"/><rect x="1320" y="300" width="240" height="210" fill="#fa6257"/><rect x="1560" y="300" width="240" height="210" fill="#476cf7"/>
+<rect x="120" y="680" width="1680" height="100" fill="url(#lines)"/>
+<g text-anchor="middle" font-family="monospace" fill="white"><text x="960" y="235" font-size="68">MAQs</text><text x="960" y="620" font-size="82">OFFLINE TEST</text><text x="960" y="880" font-size="44">1920 × 1080</text></g></svg>

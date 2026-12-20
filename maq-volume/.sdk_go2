@@ -3,6 +3,12 @@ export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces>
     <NetworkInterface address="192.168.123.99" priority="default" multicast="default" />
 </Interfaces></General></Domain></CycloneDDS>'
 export CONN_TYPE="cyclonedds"
+
+# mcu
 export ROBOT_IP="192.168.123.161"
-source /opt/ros/humble/setup.bash
-source ~/MAQs/maq-volume/install/setup.bash
+# jetson
+# export ROBOT_IP="192.168.123.18"
+
+_MAQ_VOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+[ -f /opt/ros/humble/setup.bash ] && source /opt/ros/humble/setup.bash
+[ -f "$_MAQ_VOL_DIR/install/setup.bash" ] && source "$_MAQ_VOL_DIR/install/setup.bash"

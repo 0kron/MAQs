@@ -1,4 +1,144 @@
-# Demo datos en vivo Go2
+# Interfaz de competencia MAQs · Go2
+
+Corre los comandos desde `~/MAQs/webserver` en Ubuntu o WSL. Usa Chrome o Edge en la laptop. Los perfiles se eligen al arrancar. Para cambiar, detén el proceso con Ctrl+C y vuelve a iniciarlo.
+
+## 1. Ver y editar la interfaz sin robot
+
+1. Abre Ubuntu y ejecuta lo siguiente con Node.js 22 o 24 y npm. La primera instalación requiere internet.
+   ```bash
+   cd ~/MAQs/webserver
+   bash start.sh demo
+   ```
+2. Abre [127.0.0.1:5173](http://127.0.0.1:5173). Comprueba que diga **Offline demo**. Este modo sólo levanta Vite. No abre ROS, el backend ni un canal de mando.
+3. En **Drive**, mantén Shift+W y suelta. Prueba **Voxels**, **Points**, **Center** y **Soft stop**. En **Camera** verás una carta de prueba 1920×1080. El recorrido es sintético, sin física ni colisiones. Los hallazgos son temporales.
+4. Edita `styles.css`, `pages/DrivePage.tsx` o `components/MapViewport.tsx` dentro de `frontend/src`. El navegador actualiza los cambios. Los datos simulados están en `frontend/src/demo.ts`.
+
+## 2. Preparar el modo conectado una sola vez
+
+En la máquina Linux donde corre ROS 2 Humble, con el repositorio y Python 3.10. Usa el mismo entorno ROS y dominio que el controlador. No mezcles una terminal del contenedor con otra de WSL si no comparten ROS y red.
+
+```bash
+cd ~/MAQs/webserver
+source /opt/ros/humble/setup.bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+(cd frontend && npm ci && npm run build)
+```
+
+El lanzador usa `.venv` si existe. Repite el último comando tras editar la UI. Si la Jetson no tiene Node o internet, compila en la laptop y copia la carpeta `frontend/dist` completa a la misma ruta del proyecto en la Jetson. Necesitas Python y las dependencias del backend en el equipo que sirve la página.
+
+## 3. Elegir cómo conectar el Go2
+
+### A. El robot ya tiene ROS y quieres entrar por SSH
+
+1. En la **laptop**, desde una terminal que llegue al robot, abre el túnel. Ajusta usuario e IP si cambiaron. Mantén esta terminal abierta.
+   ```bash
+   ssh -o ExitOnForwardFailure=yes -L 18000:127.0.0.1:8000 unitree@192.168.123.18
+   ```
+2. En la **terminal SSH**, con el proyecto preparado en el robot, carga también tu overlay de Unitree si lo necesitas. Para comprobar los sensores sin publicar velocidades usa primero `bag`.
+   ```bash
+   cd ~/MAQs/webserver
+   source /opt/ros/humble/setup.bash
+   ros2 topic list
+   bash start.sh bag
+   ```
+3. En el **navegador de la laptop**, abre [127.0.0.1:18000](http://127.0.0.1:18000). La página, cámara, API y WebSocket pasan por el mismo túnel. No abras `main.html` ni el puerto 5173 para datos reales.
+4. Si tienes un controlador que acepta `geometry_msgs/msg/Twist` en `/cmd_vel`, detén el servidor con Ctrl+C y ejecuta `bash start.sh real`. Verifica el paso 4 antes de conducir. SSH y los sensores DDS por sí solos no crean un controlador. Si sólo ves sensores, usa B para conducir con el SDK.
+
+### B. Manejar desde Ubuntu con el driver WebRTC del repositorio
+
+El equipo debe poder llegar a la dirección **WebRTC del Go2**, que puede diferir de la IP de SSH. Usa un solo robot. Requiere el [entorno del SDK](../maq-volume/src/README.md), `colcon`, `twist_mux`, `cv_bridge`, Fast DDS y las dependencias Python del driver. Configura el token y la clave en el entorno si tu equipo los requiere. No los guardes en Git.
+
+1. Compila el controlador en un directorio separado. Repite si cambia el código del SDK.
+   ```bash
+   cd ~/MAQs/webserver
+   source /opt/ros/humble/setup.bash
+   colcon --log-base .ros/log build --event-handlers desktop_notification- \
+     --base-paths ../maq-volume/src --build-base .ros/build --install-base .ros/install \
+     --packages-select go2_interfaces go2_robot_sdk --cmake-args -DBUILD_TESTING=OFF
+   ```
+2. **Terminal 1**, en el mismo Ubuntu. Inicia el controlador y el multiplexor una sola vez. No ejecutes simultáneamente otro driver o `robot.launch.py`.
+   ```bash
+   cd ~/MAQs/webserver
+   export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+   read -rp 'IP WebRTC del Go2: ' ROBOT_IP
+   export ROBOT_IP
+   bash driver.sh
+   ```
+3. **Terminal 2**, en ese mismo Ubuntu.
+   ```bash
+   cd ~/MAQs/webserver
+   export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+   bash start.sh webrtc
+   ```
+4. Abre [127.0.0.1:8000](http://127.0.0.1:8000) si el servidor está en tu laptop. Si está en el robot usa el túnel y el puerto 18000 de A. El servidor escucha sólo en loopback. No lo expongas a la red.
+
+## 4. Verificar y conducir
+
+1. Con el área despejada, un operador junto al robot y el mando físico disponible, coloca el Go2 de pie en modo de marcha con su mando. La página no lo levanta. Usa una sola pestaña de control.
+2. En **Drive → Topics** confirma datos recientes y comprueba **Velocity subscribers**. En otra terminal del mismo entorno ejecuta lo siguiente.
+   ```bash
+   source /opt/ros/humble/setup.bash
+   ros2 topic info /cmd_vel -v
+   ros2 topic info /cmd_vel_out -v   # sólo para B
+   ```
+   En B busca la cadena `/cmd_vel → twist_mux → /cmd_vel_out → go2_driver_node`. Confirma que el driver se conectó al Go2. Un suscriptor o el indicador ROS 2 por sí solo no confirma que el robot responda.
+3. Empieza con **Speed Limit** en 0.10 m/s. Haz clic en el mapa para quitar el foco del control de velocidad. En **Manual**, mantén **Shift** y pulsa brevemente **W**. Suelta y verifica que **Velocity** vuelva a cero y que el robot se detenga. Si no se detiene, usa el mando físico y suspende la prueba.
+4. **W/S** avanza y retrocede, **A/D** desplaza lateralmente, **Q/E** gira. Con gamepad mantén **LB/L1**, usa la palanca izquierda para trasladarte y la derecha horizontal para girar. El control sólo funciona en Drive con la pestaña activa.
+5. **Soft stop** enclava velocidad cero. Suelta todas las teclas y palancas antes de **Clear Stop**. El backend pone el comando a cero tras 500 ms sin entradas. El paro por software depende de la conexión y del driver. Mantén disponible el paro físico.
+6. Para terminar, suelta los controles, verifica la detención, pulsa **Soft stop** y cierra servidor y driver con Ctrl+C antes de cerrar SSH.
+
+## 5. Ver LiDAR y video
+
+| Perfil | Nube | Odometría | Cámara |
+| --- | --- | --- | --- |
+| real / bag | /utlidar/cloud_base | /utlidar/robot_odom | /camera/image_raw o /frontvideostream con unitree_go |
+| webrtc | /point_cloud2 | /odom | /camera/image_raw |
+| sim (Gazebo externo) | /utlidar/cloud_base | /odom | /camera/image_raw |
+
+- **Points** muestra hasta 40 000 puntos por escaneo, a un máximo de 10 Hz. Azul indica menor altura y naranja mayor altura. Arrastra para orbitar, rueda para acercar y botón derecho para desplazar. **Center** vuelve al Go2.
+- **Voxels** acumula hasta 80 000 cubos de 7.5 cm en el navegador. Usa puntos en `odom` o la pose reciente del cuerpo para transformar la nube. **Local only** permite ver puntos sin acumularlos. **Clear map** borra el historial. Úsalo si reinicias odometría. El mapa puede derivar y se pierde al recargar. No decodifica el mapa comprimido de Unitree.
+- **Map** muestra el mismo mapa desde arriba. Arrastra para mover la vista y gira la rueda para cambiar la escala. El aro y la flecha indican la posición y orientación del Go2. **Center** vuelve al robot. Sólo puedes conducir desde **Drive**.
+- **Camera** llena la ventana y conserva la proporción. **Fit** muestra el cuadro completo si se recortan los bordes. **Fill** vuelve a llenar la ventana. Los interruptores laterales seleccionan modelos de forma independiente. En modo conectado, abre **Quality** para ajustar el video. Doble clic en la imagen para pantalla completa, Esc para salir. Empieza en **Native (HQ)**. Los ajustes de resolución son máximos. Una fuente de 720p sigue teniendo 720p aunque elijas 1080p. Con retraso, baja primero a 15 FPS y luego a JPEG 80.
+
+### Comprobar la cámara y YOLO
+
+1. Desde el host del servidor abre [la telemetría](http://127.0.0.1:8000/api/health). Si usas SSH cambia el puerto a 18000. En **Camera → Quality** elige **Native (HQ)** y **Original JPEG** para conservar los bytes del emisor. 1080p es un límite y no agrega detalle. **Fit** evita recortar los bordes.
+2. El perfil real da prioridad a `/camera/image_raw/compressed` (JPEG), con `/camera/image_raw` y después `/frontvideostream` como alternativas de video. Para inferencia, el nodo necesita JPEG o Image. Verifica que sólo un emisor publique la cámara. Si ya recibes 1280×720, no inicies otro.
+3. Si usas el emisor de este repositorio en la Jetson, actualiza su copia de `maq-volume/src/maq_vision/go2_camera_pub.py` y arráncalo con `python3 ~/go2_camera_pub.py --quality 92 --fps 15`. El ajuste de origen afecta al detalle y al ancho de banda. Bajar los FPS puede ayudar si el enlace se satura.
+4. En Ubuntu comprueba `ros2 pkg prefix maq_vision` y el archivo local `../maq-volume/src/maq_vision/models/yolo/yolo11n_v2.onnx`. Los pesos se distribuyen aparte. Para usar el código fuente local compila con `cd ~/MAQs/maq-volume && colcon build --symlink-install --packages-select maq_vision --event-handlers desktop_notification-`. Reinicia el servidor desde webserver. Si ya corre un nodo externo usa `START_VISION=0 bash start.sh real`.
+5. Activa **YOLO** y comprueba **Inference**. **Models** oculta los interruptores sin desactivar los modelos. La primera inferencia puede tardar varios segundos mientras carga ONNX. **Waiting for vision** indica que faltan resultados recientes. FPS positivos con 0 detecciones indican que hay inferencia, pero ningún candidato superó el umbral para las clases entrenadas. Comprueba `ros2 topic hz /maq_vision/detections`. El visor descarta cajas antiguas después de 1.5 s.
+6. En **Map** compara puntos por escaneo y vóxeles acumulados. Si falta una transformación válida se muestran puntos locales y se pausa la acumulación. Usa **Clear map** tras un reinicio de odometría. La vista acumula escaneos durante la sesión de la pestaña y no recupera zonas que el sensor aún no vio.
+
+## Si no carga
+
+| Síntoma | Comprobación |
+| --- | --- |
+| No abre la página | En el host de ROS ejecuta `curl -f http://127.0.0.1:8000/api/health`. En la laptop prueba el mismo endpoint por 18000. Si sólo funciona el primero, revisa el túnel y que SSH siga abierto. |
+| La API funciona pero la página falla | Comprueba `frontend/dist/index.html`, vuelve a compilar y reinicia. Prueba Ctrl+Shift+R. Si falta el mapa, habilita WebGL 2 y aceleración gráfica. |
+| `tsc: not found` | Usa Node 22/24 en Ubuntu y ejecuta `(cd frontend && npm ci && npm run build)`. No reutilices node_modules de Windows. |
+| ROS 2 Offline o STALE | Comprueba `ros2 topic list -t`, `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` y `ros2 topic info -v` del sensor. real/bag usan QoS fiable y webrtc/sim aceptan best effort. En WSL con mensajes grandes prueba Fast DDS en ambos procesos locales de WebRTC. |
+| Falta video | Verifica `ros2 topic hz /camera/image_raw/compressed`, `ros2 topic hz /camera/image_raw` o `ros2 topic hz /frontvideostream`. Para el segundo verifica `python3 -c "from unitree_go.msg import Go2FrontVideoData"` en el entorno ROS. La versión local de go2_interfaces tiene un tipo distinto. |
+| Hay video pero no movimiento | Comprueba perfil, modo, foco, conexión del driver y los dos extremos de la cadena del paso 4. bag es de sólo lectura. No aumentes la velocidad para compensar. |
+
+## Prueba local de ROS sin robot
+
+En dos terminales Ubuntu, desde `~/MAQs/webserver`, ejecuta en ambas el bloque siguiente. Usa un dominio libre y aislado.
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=194 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+```
+
+Primero inicia `bash start.sh bag` y abre [127.0.0.1:8000](http://127.0.0.1:8000). En la segunda ejecuta `python3 backend/tests/local_sensors.py`. Durante unos 24 segundos debes ver 30 000 puntos y una imagen de prueba de 1280×720. Si no aparecen datos, comprueba que el script imprima `Subscribers: [1, 1, 1]`. Si muestra ceros, verifica que el servidor esté listo, que ambas terminales compartan dominio y middleware y vuelve a iniciar el script. En WSL observamos tiempos de descubrimiento y FPS variables. Cierra ambas terminales al terminar para no conservar el dominio de prueba.
+
+---
+
+## Visor anterior de rosbridge
+
+La documentación siguiente corresponde a la demo anterior de `main.html`. Es independiente de la interfaz de competencia.
+
+## Demo datos en vivo Go2
 
 ## Archivos y flujo de datos
 - `robot.py`: Genera datos sinteticos de topics para verificar que podemos leer topics y mostrarlos en vivo en la pagina web.
