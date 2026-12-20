@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go2 · Gazebo arm control</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171d;color:#eff4f8;font:15px system-ui,sans-serif}main{max-width:1140px;margin:4vh auto;padding:0 3vw}header,section,label,footer{display:flex;align-items:center;justify-content:space-between;gap:14px}h1{font-size:clamp(22px,3vw,34px);font-weight:550;letter-spacing:-.04em;margin:8px 0 22px}small,#state{color:#9db3c4;font-size:13px}#state.ok{color:#80dfc2}section{align-items:stretch;gap:20px}figure{flex:1;margin:0;display:grid;align-items:center;background:#1a252e;border-radius:16px;overflow:hidden}img{width:100%;aspect-ratio:1.2;display:block}aside{min-width:285px;width:31%;background:#1b2832;border-radius:16px;padding:24px;display:flex;flex-direction:column;justify-content:space-between}h2{margin:0;font-size:18px;font-weight:550}label{margin-top:22px}output{font-variant-numeric:tabular-nums;color:#94d7ff}input{width:100%;margin:10px 0 0;accent-color:#87cefc}button{font:inherit;padding:10px 17px;border:1px solid #587184;background:#243846;color:#fff;border-radius:9px;cursor:pointer}button:hover{background:#345268}footer{margin-top:24px}#error{color:#ffb29f}button:disabled{opacity:.45}
+@media(max-width:740px){main{margin:14px auto}section{flex-direction:column}aside{width:100%;min-width:0}header{flex-wrap:wrap;gap:0;margin-bottom:12px}h1{margin-bottom:4px}}
+</style>
+<main>
+<small>GAZEBO FORTRESS</small>
+<header><h1>Go2 · Three-finger arm</h1><span id="state" role="status">Connecting…</span></header>
+<section>
+<figure><img alt="Live camera from the Gazebo simulation" id="frame"></figure>
+<aside>
+<div><h2>Joint targets</h2><small>Angles in radians</small></div>
+<div id="controls"></div>
+<small>Increase grip to close all three fingers.</small>
+<footer><button id="home">Home pose</button><small id="error" role="alert"></small></footer>
+</aside>
+</section>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let last, live=false
+const sliders=[]
+async function camera(){
+ try{
+  const res=await fetch('/frame',{cache:'no-store',signal:AbortSignal.timeout(3000)})
+  if(!res.ok)throw Error()
+  const url=URL.createObjectURL(await res.blob())
+  el('frame').src=url
+  if(last) URL.revokeObjectURL(last)
+  last=url
+  live=true
+ }catch{live=false}
+ el('state').textContent=live?'●  Live camera':'Waiting for Gazebo…'
+ el('state').className=live?'ok':''
+ for(const s of [...sliders,el('home')])s.disabled=!live
+ setTimeout(camera,live?120:900)
+}
+async function command(targets){
+ try{
+  const res=await fetch('/target',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(targets)})
+  if(!res.ok)throw Error()
+  el('error').textContent=''
+ }catch{el('error').textContent='Command failed'}
+}
+const targets=(key,value)=>key==='grip'?Object.fromEntries([1,2,3].map(n=>['finger_'+n+'_joint',value])):{['arm_'+key]:value}
+for(const [key,min,max] of [['yaw',-2.6,2.6],['shoulder',-.9,1.15],['elbow',-1.8,.65],['wrist',-1.55,1.55],['grip',-.22,.135]]){
+ const row=document.createElement('div')
+ row.innerHTML='<label for="'+key+'">'+key[0].toUpperCase()+key.slice(1)+'<output>0.000</output></label><input disabled type="range" step=".005" value="0" id="'+key+'" min="'+min+'" max="'+max+'">'
+ el('controls').append(row)
+ const s=el(key)
+ sliders.push(s)
+ s.oninput=()=>row.querySelector('output').value=(+s.value).toFixed(3)
+ s.onchange=()=>command(targets(key,+s.value))
+}
+el('home').onclick=()=>{
+ const reset={}
+ for(const s of sliders){s.value=0;s.oninput();Object.assign(reset,targets(s.id,0))}
+ command(reset)
+}
+camera()
+</script>
+</html>
