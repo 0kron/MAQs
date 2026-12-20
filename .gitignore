@@ -241,3 +241,10 @@ maq-volume/log/
 # ML / YOLO model weights (store in Google Drive or GitHub Releases)
 *.pt
 *.onnx
+
+# Recorded bags, ROS caches & frontend dependencies
+bags/
+*.db3
+*.mcap
+webserver/.ros/
+node_modules/
