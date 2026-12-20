@@ -238,3 +238,15 @@ bags/
 *.db3
 *.mcap
 webserver/.ros/
+
+# ROS 2 workspace build artifacts
+go2_sim_ws/build/
+go2_sim_ws/install/
+go2_sim_ws/log/
+maq-volume/build/
+maq-volume/install/
+maq-volume/log/
+
+# ML / YOLO / ViT weights
+*.pt
+*.onnx
