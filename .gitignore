@@ -227,3 +227,24 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Gazebo simulation build artifacts
+go2_sim_ws/build/
+go2_sim_ws/install/
+go2_sim_ws/log/
+
+# Real-robot ROS 2 workspace build artifacts
+maq-volume/build/
+maq-volume/install/
+maq-volume/log/
+
+# ML / YOLO model weights (store in Google Drive or GitHub Releases)
+*.pt
+*.onnx
+
+# Recorded bags, ROS caches & frontend dependencies
+bags/
+*.db3
+*.mcap
+webserver/.ros/
+node_modules/
