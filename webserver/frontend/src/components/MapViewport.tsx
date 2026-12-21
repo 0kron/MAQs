@@ -203,10 +203,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({ telemetry, overhead })
   useEffect(() => {
     const robot = robotRef.current;
     const p = telemetry.pose;
-    const localOnly = telemetry.cloud_xyz && !telemetry.cloud_pose;
-    if (robot) robot.visible = !localOnly && !telemetry.pose_stale;
-    if (robot && p && !localOnly) {
-      robot.position.set(p.x, p.y, p.z);
+    if (robot) robot.visible = !telemetry.pose_stale || !!telemetry.cloud_xyz;
+    if (robot && p) {
+      robot.position.set(p.x, p.y, Math.abs(p.z) > 0.05 ? p.z : 0.32);
       if(!focused.current) { center.current(); focused.current=true; }
       robot.quaternion.set(p.qx, p.qy, p.qz, p.qw).normalize();
     }

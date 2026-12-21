@@ -95,7 +95,22 @@ class TopicStats:
         return round((len(self.timestamps) - 1) / span, 1) if span > 0 else 0.0
 
 
-def _cloud_packet(msg, pose):
+def _rpy_matrix(roll: float, pitch: float, yaw: float):
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=np.float32)
+    ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=np.float32)
+    rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=np.float32)
+    return rz @ ry @ rx
+
+
+# Static lidar_l1_link -> base_link transform from go2_description/urdf/lidar_4D_lidar.xacro
+_SIM_LIDAR_L1_R = None
+_SIM_LIDAR_L1_T = None
+
+
+def _cloud_packet(msg, pose, transform=None):
     """Little endian float32 pose (xyz, xyzw), then body-frame xyz triples."""
     fields = {f.name: f for f in msg.fields}
     if not msg.height or not msg.width or not all(
@@ -116,6 +131,9 @@ def _cloud_packet(msg, pose):
     # may be far from the robot, so avoid clipping by absolute position.
     keep = np.isfinite(points).all(axis=1) & np.any(points != 0, axis=1)
     points = points[keep]
+    if transform is not None and len(points):
+        rot, trans = transform
+        points = points @ rot.T + trans
     header = [pose[k] for k in ("x","y","z","qx","qy","qz","qw")] if pose else [math.nan]*7
     return struct.pack("<7f", *header) + points.astype("<f4", copy=False).tobytes()
 
@@ -575,11 +593,19 @@ class RosBridgeManager:
                     return
                 pose = self.pose if now-self.pose_at < .25 else None
                 frame = msg.header.frame_id.strip("/")
+                lidar_tf = None
                 if frame == "odom":
                     pose = dict(x=0,y=0,z=0,qx=0,qy=0,qz=0,qw=1)
+                elif self.config.profile == "sim" and ("lidar" in frame or "velodyne" in frame or "base_link" in frame):
+                    if "lidar" in frame and np is not None:
+                        global _SIM_LIDAR_L1_R, _SIM_LIDAR_L1_T
+                        if _SIM_LIDAR_L1_R is None:
+                            _SIM_LIDAR_L1_R = _rpy_matrix(2.879, 0.0, 1.5705)
+                            _SIM_LIDAR_L1_T = np.array([0.25, -0.038, -0.03], dtype=np.float32)
+                        lidar_tf = (_SIM_LIDAR_L1_R, _SIM_LIDAR_L1_T)
                 elif frame not in ("base_link", "base", "base_footprint"):
                     pose = None
-                packet = _cloud_packet(msg, pose)
+                packet = _cloud_packet(msg, pose, lidar_tf)
                 if not packet:
                     return
                 with self._lock:
@@ -623,6 +649,28 @@ class RosBridgeManager:
                 return on_image
 
             node.create_subscription(Odometry, profile.odom, on_odom, sensor_qos)
+            if profile.name == "sim":
+                from sensor_msgs.msg import JointState as RosJointState
+                sim_joint_order = (
+                    "rf_hip_joint", "rf_upper_leg_joint", "rf_lower_leg_joint",
+                    "lf_hip_joint", "lf_upper_leg_joint", "lf_lower_leg_joint",
+                    "rh_hip_joint", "rh_upper_leg_joint", "rh_lower_leg_joint",
+                    "lh_hip_joint", "lh_upper_leg_joint", "lh_lower_leg_joint",
+                )
+
+                def on_sim_joints(msg: RosJointState) -> None:
+                    if not msg.name or len(msg.name) != len(msg.position):
+                        return
+                    by_name = dict(zip(msg.name, msg.position))
+                    if not all(k in by_name for k in sim_joint_order):
+                        return
+                    vals = [float(by_name[k]) for k in sim_joint_order]
+                    if all(map(math.isfinite, vals)):
+                        with self._lock:
+                            self.joints = vals
+                            self.joints_at = time.monotonic()
+
+                node.create_subscription(RosJointState, "/joint_states", on_sim_joints, sensor_qos)
             if profile.name != "webrtc":
                 node.create_subscription(Imu, profile.imu, on_imu, sensor_qos)
             node.create_subscription(PointCloud2, profile.cloud_base, on_cloud, sensor_qos)

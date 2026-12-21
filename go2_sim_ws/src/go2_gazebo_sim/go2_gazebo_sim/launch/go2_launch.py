@@ -3,6 +3,7 @@ import os
 import launch_ros
 from ament_index_python.packages import get_package_share_directory
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 from launch import LaunchDescription
 from launch.actions import (
@@ -63,7 +64,7 @@ def generate_launch_description():
     )
     declare_world_init_x = DeclareLaunchArgument("world_init_x", default_value="0.0")
     declare_world_init_y = DeclareLaunchArgument("world_init_y", default_value="0.0")
-    declare_world_init_z = DeclareLaunchArgument("world_init_z", default_value="0.375")
+    declare_world_init_z = DeclareLaunchArgument("world_init_z", default_value="0.24")
     declare_world_init_heading = DeclareLaunchArgument(
         "world_init_heading", default_value="0.0"
     )
@@ -80,7 +81,11 @@ def generate_launch_description():
     )
 
     # Description nodes and parameters
-    robot_description = {"robot_description": Command(["xacro ", LaunchConfiguration("go2_description_path")])}
+    robot_description_content = ParameterValue(
+        Command(["xacro ", LaunchConfiguration("go2_description_path")]),
+        value_type=str,
+    )
+    robot_description = {"robot_description": robot_description_content}
 
     robot_state_publisher_node = Node(
         package="robot_state_publisher",
@@ -104,7 +109,7 @@ def generate_launch_description():
             {"publish_joint_control": True},
             {"publish_foot_contacts": False},
             {"joint_controller_topic": "joint_group_effort_controller/joint_trajectory"},
-            {"urdf": Command(['xacro ', LaunchConfiguration('go2_description_path')])},
+            {"urdf": robot_description_content},
             joints_config,
             links_config,
             gait_config,
@@ -122,7 +127,7 @@ def generate_launch_description():
         parameters=[
             {"use_sim_time": use_sim_time},
             {"orientation_from_imu": True},
-            {"urdf": Command(['xacro ', LaunchConfiguration('go2_description_path')])},
+            {"urdf": robot_description_content},
             joints_config,
             links_config,
             gait_config,
@@ -259,7 +264,7 @@ def generate_launch_description():
 
     # Use spawner nodes directly to handle the configuration step. (load → configure → activate)
     controller_spawner_js = TimerAction(
-        period=20.0,  # Wait for Gazebo to fully initialize
+        period=3.0,  # Activate before arm payload tips limp legs
         actions=[
             Node(
                 package="controller_manager",
@@ -275,7 +280,7 @@ def generate_launch_description():
     )
 
     controller_spawner_effort = TimerAction(
-        period=30.0,  # Wait 5 seconds after joint_states_controller
+        period=5.0,  # Activate shortly after joint_states_controller
         actions=[
             Node(
                 package="controller_manager",

@@ -44,7 +44,7 @@ def generate_launch_description():
     # Disable publish_map_tf because AMCL handles it
     sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            PathJoinSubstitution([go2_gazebo_sim, "launch", "unitree_go2_launch.py"])
+            PathJoinSubstitution([go2_gazebo_sim, "launch", "go2_launch.py"])
         ),
         launch_arguments={
             "use_sim_time": use_sim_time,
